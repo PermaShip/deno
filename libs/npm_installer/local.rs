@@ -706,6 +706,17 @@ impl<
           if !existing_child_node_modules_dirs.contains(&dest_node_modules) {
             sys.fs_create_dir_all(&dest_node_modules)?;
             existing_child_node_modules_dirs.insert(dest_node_modules.clone());
+            // Record this child node_modules dir relative to workspace root so
+            // cleanup_unused_packages() can clean it on the next install.
+            let workspace_root = self
+              .root_node_modules_path
+              .parent()
+              .unwrap_or(&self.root_node_modules_path);
+            if let Ok(rel) = dest_node_modules.strip_prefix(workspace_root) {
+              setup_cache.set_child_node_modules_dir(
+                rel.to_string_lossy().into_owned(),
+              );
+            }
           }
           let mut dest_path = dest_node_modules;
           dest_path.push(remote_alias);
@@ -1164,6 +1175,8 @@ struct SetupCacheData {
   dep_symlinks: BTreeMap<String, BTreeMap<String, String>>,
   #[serde(default)]
   clean_packages_hash: u64,
+  #[serde(default)]
+  child_node_modules_dirs: BTreeSet<String>,
 }
 
 /// It is very slow to try to re-setup the symlinks each time, so this will
@@ -1301,6 +1314,21 @@ impl<TSys: NpmCacheSys> LocalSetupCache<TSys> {
   /// Updates the packages hash in the current cache
   pub fn set_clean_packages_hash(&mut self, hash: u64) {
     self.current.clean_packages_hash = hash;
+  }
+
+  /// Records a child node_modules directory path (relative to workspace root)
+  /// so we can clean it up on the next install.
+  pub fn set_child_node_modules_dir(&mut self, relative_dir: String) {
+    self.current.child_node_modules_dirs.insert(relative_dir);
+  }
+
+  /// Returns the child node_modules dirs tracked in the previous cache run.
+  pub fn previous_child_node_modules_dirs(&self) -> Vec<String> {
+    self
+      .previous
+      .as_ref()
+      .map(|p| p.child_node_modules_dirs.iter().cloned().collect())
+      .unwrap_or_default()
   }
 }
 
@@ -1512,6 +1540,22 @@ fn cleanup_unused_packages<TSys: LocalNpmInstallSys>(
       remove_symlink(path)
     },
   );
+
+  // Clean up stale symlinks from child node_modules dirs (e.g., workspace members
+  // that had conflicting dependency versions and used install_in_child).
+  let child_dirs = setup_cache.previous_child_node_modules_dirs();
+  let workspace_root = root_node_modules_dir
+    .parent()
+    .unwrap_or(root_node_modules_dir);
+  for rel_dir in &child_dirs {
+    let child_node_modules = workspace_root.join(rel_dir);
+    let _ignore = remove_unused_node_modules_symlinks(
+      sys,
+      &child_node_modules,
+      &keep_names,
+      &mut |_name, path| remove_symlink(path),
+    );
+  }
 
   // remove the .bin directory entries
   let bin_dir = root_node_modules_dir.join(".bin");
