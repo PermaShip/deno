@@ -18,6 +18,7 @@ use deno_lib::worker::LibMainWorkerFactory;
 use deno_lib::worker::ResolveNpmBinaryEntrypointError;
 use deno_npm_installer::PackageCaching;
 use deno_npm_installer::graph::NpmCachingStrategy;
+use deno_path_util::url_from_file_path;
 use deno_runtime::CpuProfilerConfig;
 use deno_runtime::WorkerExecutionMode;
 use deno_runtime::coverage::CoverageCollector;
@@ -321,6 +322,9 @@ pub enum CreateCustomWorkerError {
   UrlParse(#[from] deno_core::url::ParseError),
   #[class(inherit)]
   #[error(transparent)]
+  PathToUrl(#[from] deno_path_util::PathToUrlError),
+  #[class(inherit)]
+  #[error(transparent)]
   ResolveNpmBinaryEntrypoint(#[from] ResolveNpmBinaryEntrypointError),
   #[class(inherit)]
   #[error(transparent)]
@@ -457,7 +461,7 @@ impl CliMainWorkerFactory {
             package_ref.req(),
             &referrer,
           )?;
-        let main_module =
+        let bin_value =
           self.lib_main_worker_factory.resolve_npm_binary_entrypoint(
             &package_folder,
             package_ref.sub_path(),
@@ -470,7 +474,11 @@ impl CliMainWorkerFactory {
           lockfile.write_if_changed()?;
         }
 
-        main_module
+        // Convert the BinValue to a URL for JS execution.
+        // Native binaries (BinValue::Executable with binary magic bytes) should
+        // be handled before calling create_custom_worker via
+        // resolve_npm_binary_executable.
+        url_from_file_path(bin_value.path())?
       }
       _ => main_module,
     };

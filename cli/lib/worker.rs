@@ -9,7 +9,6 @@ use deno_bundle_runtime::BundleProvider;
 use deno_core::error::JsError;
 use deno_node::NodeRequireLoaderRc;
 use deno_node::ops::ipc::ChildIpcSerialization;
-use deno_path_util::url_from_file_path;
 use deno_path_util::url_to_file_path;
 use deno_resolver::npm::DenoInNpmPackageChecker;
 use deno_resolver::npm::NpmResolver;
@@ -203,9 +202,6 @@ mod linux {
 
 #[derive(Debug, thiserror::Error, deno_error::JsError)]
 pub enum ResolveNpmBinaryEntrypointError {
-  #[class(inherit)]
-  #[error(transparent)]
-  PathToUrl(#[from] deno_path_util::PathToUrlError),
   #[class(inherit)]
   #[error(transparent)]
   ResolvePkgJsonBinExport(ResolvePkgJsonBinExportError),
@@ -723,19 +719,20 @@ impl<TSys: DenoLibSys> LibMainWorkerFactory<TSys> {
     &self,
     package_folder: &Path,
     sub_path: Option<&str>,
-  ) -> Result<Url, ResolveNpmBinaryEntrypointError> {
+  ) -> Result<node_resolver::BinValue, ResolveNpmBinaryEntrypointError> {
     match self
       .shared
       .node_resolver
       .resolve_binary_export(package_folder, sub_path)
     {
-      Ok(bin_value) => Ok(url_from_file_path(bin_value.path())?),
+      Ok(bin_value) => Ok(bin_value),
       Err(original_err) => {
         // if the binary entrypoint was not found, fallback to regular node resolution
         let result =
           self.resolve_binary_entrypoint_fallback(package_folder, sub_path);
         match result {
-          Ok(Some(path)) => Ok(url_from_file_path(&path)?),
+          // The fallback always resolves a JS/TS module, never a native binary
+          Ok(Some(path)) => Ok(node_resolver::BinValue::JsFile(path)),
           Ok(None) => {
             Err(ResolveNpmBinaryEntrypointError::ResolvePkgJsonBinExport(
               original_err,
